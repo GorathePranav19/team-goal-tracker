@@ -1,0 +1,465 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USER & WORKSPACE MODELS
+// ============================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  emailVerified DateTime?
+  name          String?
+  password      String? // null for OAuth users
+  avatarUrl     String?
+  timezone      String    @default("UTC")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  accounts              Account[]
+  sessions              Session[]
+  workspaceMemberships  WorkspaceMembership[]
+  ownedGoals            QuarterlyGoal[]       @relation("GoalOwner")
+  ownedPlans            MonthlyPlan[]         @relation("PlanOwner")
+  assignedTasks         Task[]                @relation("TaskAssignee")
+  checkIns              CheckIn[]
+  notifications         Notification[]
+  aiDigests             AIDigest[]
+  comments              Comment[]
+  createdGoals          QuarterlyGoal[]       @relation("GoalCreator")
+  leadsTeams            Team[]                @relation("TeamLead")
+
+  @@index([email])
+  @@map("users")
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("accounts")
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+  @@map("verification_tokens")
+}
+
+model Workspace {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  plan        String   @default("free") // free, pro, enterprise
+  logoUrl     String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  members WorkspaceMembership[]
+  teams   Team[]
+
+  @@index([slug])
+  @@map("workspaces")
+}
+
+enum WorkspaceRole {
+  ADMIN
+  TEAM_LEAD
+  MEMBER
+  VIEWER
+}
+
+model WorkspaceMembership {
+  id          String        @id @default(cuid())
+  userId      String
+  workspaceId String
+  role        WorkspaceRole @default(MEMBER)
+  joinedAt    DateTime      @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+  @@index([userId])
+  @@map("workspace_memberships")
+}
+
+model Team {
+  id          String   @id @default(cuid())
+  workspaceId String
+  name        String
+  description String?
+  leadUserId  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  lead           User?           @relation("TeamLead", fields: [leadUserId], references: [id])
+  quarterlyGoals QuarterlyGoal[]
+  aiDigests      AIDigest[]
+
+  @@index([workspaceId])
+  @@index([leadUserId])
+  @@map("teams")
+}
+
+// ============================================
+// GOAL HIERARCHY MODELS
+// ============================================
+
+enum GoalType {
+  OKR
+  FREEFORM
+}
+
+enum GoalStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  AT_RISK
+  COMPLETED
+  CANCELLED
+}
+
+enum GoalVisibility {
+  PUBLIC
+  TEAM_ONLY
+  PRIVATE
+}
+
+model QuarterlyGoal {
+  id          String          @id @default(cuid())
+  teamId      String
+  ownerId     String
+  createdById String
+  title       String
+  description String?         @db.Text
+  type        GoalType        @default(OKR)
+  status      GoalStatus      @default(NOT_STARTED)
+  visibility  GoalVisibility  @default(TEAM_ONLY)
+  progress    Int             @default(0) // 0-100
+  quarter     Int // 1-4
+  year        Int
+  startDate   DateTime
+  endDate     DateTime
+  tags        String[] // Array of tags
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  // Relations
+  team         Team          @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  owner        User          @relation("GoalOwner", fields: [ownerId], references: [id])
+  createdBy    User          @relation("GoalCreator", fields: [createdById], references: [id])
+  keyResults   KeyResult[]
+  monthlyPlans MonthlyPlan[]
+  checkIns     CheckIn[]
+  comments     Comment[]
+
+  @@index([teamId])
+  @@index([ownerId])
+  @@index([status])
+  @@index([quarter, year])
+  @@map("quarterly_goals")
+}
+
+model KeyResult {
+  id           String   @id @default(cuid())
+  goalId       String
+  title        String
+  targetValue  Float
+  currentValue Float    @default(0)
+  unit         String // e.g., "users", "%", "deals"
+  order        Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  goal QuarterlyGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+
+  @@index([goalId])
+  @@map("key_results")
+}
+
+enum PlanStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  AT_RISK
+  DONE
+}
+
+model MonthlyPlan {
+  id          String     @id @default(cuid())
+  goalId      String
+  ownerId     String
+  title       String
+  description String?    @db.Text
+  status      PlanStatus @default(NOT_STARTED)
+  progress    Int        @default(0) // 0-100
+  month       Int // 1-12
+  year        Int
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  // Relations
+  goal     QuarterlyGoal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  owner    User          @relation("PlanOwner", fields: [ownerId], references: [id])
+  tasks    Task[]
+  checkIns CheckIn[]
+  comments Comment[]
+
+  @@index([goalId])
+  @@index([ownerId])
+  @@index([month, year])
+  @@map("monthly_plans")
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  BLOCKED
+  DONE
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+model Task {
+  id             String       @id @default(cuid())
+  planId         String
+  assigneeId     String
+  title          String
+  description    String?      @db.Text
+  status         TaskStatus   @default(TODO)
+  priority       TaskPriority @default(MEDIUM)
+  dueDate        DateTime?
+  estimatedHours Float?
+  actualHours    Float?
+  parentTaskId   String? // For subtasks
+  order          Int          @default(0)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  completedAt    DateTime?
+
+  // Relations
+  plan               MonthlyPlan       @relation(fields: [planId], references: [id], onDelete: Cascade)
+  assignee           User              @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  parentTask         Task?             @relation("TaskSubtasks", fields: [parentTaskId], references: [id])
+  subtasks           Task[]            @relation("TaskSubtasks")
+  blockedBy          TaskDependency[]  @relation("BlockedTask")
+  blocking           TaskDependency[]  @relation("BlockingTask")
+  attachments        TaskAttachment[]
+  checkIns           CheckIn[]
+  comments           Comment[]
+
+  @@index([planId])
+  @@index([assigneeId])
+  @@index([status])
+  @@index([dueDate])
+  @@index([parentTaskId])
+  @@map("tasks")
+}
+
+model TaskDependency {
+  id             String   @id @default(cuid())
+  taskId         String
+  blockedByTaskId String
+  createdAt      DateTime @default(now())
+
+  task         Task @relation("BlockedTask", fields: [taskId], references: [id], onDelete: Cascade)
+  blockedByTask Task @relation("BlockingTask", fields: [blockedByTaskId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, blockedByTaskId])
+  @@index([taskId])
+  @@index([blockedByTaskId])
+  @@map("task_dependencies")
+}
+
+model TaskAttachment {
+  id        String   @id @default(cuid())
+  taskId    String
+  fileName  String
+  fileUrl   String
+  fileSize  Int // bytes
+  mimeType  String
+  createdAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+  @@map("task_attachments")
+}
+
+// ============================================
+// CHECK-INS & COMMENTS
+// ============================================
+
+enum CheckInType {
+  GOAL
+  PLAN
+  TASK
+}
+
+model CheckIn {
+  id          String      @id @default(cuid())
+  userId      String
+  type        CheckInType
+  goalId      String?
+  planId      String?
+  taskId      String?
+  body        String      @db.Text
+  aiSummary   String?     @db.Text
+  createdAt   DateTime    @default(now())
+
+  // Relations
+  user User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  goal QuarterlyGoal? @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  plan MonthlyPlan?   @relation(fields: [planId], references: [id], onDelete: Cascade)
+  task Task?          @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([goalId])
+  @@index([planId])
+  @@index([taskId])
+  @@index([createdAt])
+  @@map("check_ins")
+}
+
+model Comment {
+  id        String   @id @default(cuid())
+  userId    String
+  goalId    String?
+  planId    String?
+  taskId    String?
+  body      String   @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  user User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  goal QuarterlyGoal? @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  plan MonthlyPlan?   @relation(fields: [planId], references: [id], onDelete: Cascade)
+  task Task?          @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([goalId])
+  @@index([planId])
+  @@index([taskId])
+  @@index([createdAt])
+  @@map("comments")
+}
+
+// ============================================
+// AI & NOTIFICATIONS
+// ============================================
+
+enum DigestScope {
+  USER
+  TEAM
+}
+
+model AIDigest {
+  id          String      @id @default(cuid())
+  scope       DigestScope
+  userId      String?
+  teamId      String?
+  content     String      @db.Text
+  weekOf      DateTime // Start of week (Monday)
+  metadata    Json? // Additional structured data
+  generatedAt DateTime    @default(now())
+
+  // Relations
+  user User?  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  team Team?  @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([teamId])
+  @@index([weekOf])
+  @@map("ai_digests")
+}
+
+enum NotificationType {
+  TASK_ASSIGNED
+  TASK_DUE_SOON
+  GOAL_AT_RISK
+  MENTION
+  STATUS_CHANGE
+  AI_DIGEST
+  DEADLINE_REMINDER
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  body      String?
+  payload   Json? // Flexible data for notification
+  readAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([readAt])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model NotificationPreference {
+  id               String  @id @default(cuid())
+  userId           String  @unique
+  emailDigest      Boolean @default(true)
+  emailMentions    Boolean @default(true)
+  emailDeadlines   Boolean @default(true)
+  emailStatusChange Boolean @default(true)
+  inAppNotifications Boolean @default(true)
+  digestFrequency  String  @default("weekly") // daily, weekly, never
+
+  @@map("notification_preferences")
+}
